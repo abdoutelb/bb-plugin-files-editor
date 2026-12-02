@@ -7,6 +7,8 @@ import {
   type BbPluginApi,
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { editorSessionSchema, EMPTY_SESSION } from "./lib/editor-session.js";
+import { registerLanguageServerRelay } from "./lib/lsp-relay.js";
 import type { FlatEntry } from "./lib/tree.js";
 import { rankEntries } from "./lib/tree.js";
 import { resolveWithinRoot } from "./lib/paths.js";
@@ -61,7 +63,18 @@ const resolvedScopeSchema = z.object({
 
 export type SearchResult = z.infer<typeof searchOutcomeSchema>;
 
+const editorSessionKey = "editorSession";
+const threadIdSchema = z.string().min(1);
+
 export const rpcContract = defineRpcContract({
+  readEditorSession: {
+    input: z.object({ threadId: threadIdSchema }).strict(),
+    output: editorSessionSchema,
+  },
+  writeEditorSession: {
+    input: z.object({ threadId: threadIdSchema, session: editorSessionSchema }).strict(),
+    output: z.null(),
+  },
   workspaces: {
     input: z.null(),
     output: z.object({
@@ -166,6 +179,11 @@ export type WorkspaceOption = z.infer<typeof workspaceSchema>;
 
 export default function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
+    lspEndpoint: { type: "string", label: "LSP WebSocket URL", default: "" },
+    lspWorkspaceRoot: { type: "string", label: "LSP workspace root (absolute host path)", default: "" },
+    lspWorkspaceHostId: { type: "string", label: "LSP workspace host ID (required for non-loopback URLs)", default: "" },
+    lspLanguageId: { type: "string", label: "LSP language ID", default: "" },
+    lspExtensions: { type: "string", label: "LSP file extensions (comma-separated)", default: "" },
     excludedDirectories: {
       type: "string",
       label: "Excluded directories (one name per line)",
@@ -173,6 +191,8 @@ export default function plugin(bb: BbPluginApi) {
       default: DEFAULT_EXCLUDED_DIRECTORIES,
     },
   });
+
+  registerLanguageServerRelay(bb, async () => (await settings.get()).lspEndpoint);
 
   async function excludedNames(): Promise<Set<string>> {
     const { excludedDirectories } = await settings.get();
@@ -427,6 +447,18 @@ export default function plugin(bb: BbPluginApi) {
   }
 
   bb.rpc.register(rpcContract, {
+    async readEditorSession({ threadId }) {
+      const metadata = await bb.sdk.threads.getPluginMetadata({ threadId });
+      const result = editorSessionSchema.safeParse(metadata[editorSessionKey]);
+      return result.success ? result.data : EMPTY_SESSION;
+    },
+    async writeEditorSession({ threadId, session }) {
+      await bb.sdk.threads.updatePluginMetadata({
+        threadId,
+        set: { [editorSessionKey]: session },
+      });
+      return null;
+    },
     async workspaces() {
       // One request gives every project, its checkouts, and the environments
       // its threads run in — which is where a worktree's branch name lives.

@@ -11,6 +11,10 @@ import type { FlatEntry } from "@/lib/tree";
 import type { ScopeRef } from "@/lib/route";
 import { sameScope } from "@/lib/route";
 import { isMarkdownPath } from "@/lib/markdown";
+import type { EditorSession } from "@/lib/editor-session";
+import { useEditorSession } from "@/hooks/use-editor-session";
+import { useLanguageServer } from "@/hooks/use-language-server";
+import { sameSourcePath, type SourceLocation } from "@/lib/lsp-navigation";
 import type { ResolvedScope, rpcContract } from "../server.js";
 import { Explorer } from "./Explorer";
 import { EditorTabs } from "./EditorTabs";
@@ -50,28 +54,36 @@ const DEFAULT_EXPLORER_PX = 260;
 const WIDTH_STORAGE_KEY = "files-editor:explorer-width";
 const HIDDEN_STORAGE_KEY = "files-editor:include-hidden";
 
+const ignoreOpenPath = () => {};
+
 export interface WorkspaceProps {
   scope: ScopeRef | null;
   filePath: string | null;
   /** Called when the open file changes, so a routed surface can mirror it. */
-  onOpenPath: (path: string | null) => void;
+  onOpenPath?: (path: string | null) => void;
   /** Omit to pin the surface to one workspace (the thread panel does). */
   onChangeScope?: (scope: ScopeRef) => void;
   variant: "page" | "panel";
+  initialSession?: EditorSession;
+  saveSession?: (session: EditorSession) => void;
 }
 
 export function Workspace({
   scope,
   filePath,
-  onOpenPath,
+  onOpenPath = ignoreOpenPath,
   onChangeScope,
   variant,
+  initialSession,
+  saveSession,
 }: WorkspaceProps) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
-  const tabs = useFileTabs(scope);
+  const tabs = useFileTabs(scope, initialSession);
+  const { position, recordPosition } = useEditorSession(initialSession, saveSession, tabs);
 
   const [tree, setTree] = useState<TreeState>(EMPTY_TREE);
+  const [definitionHistory, setDefinitionHistory] = useState<SourceLocation[]>([]);
   const [includeHidden, setIncludeHidden] = useState(readStoredHidden);
   const [explorerWidth, setExplorerWidth] = useState(readStoredWidth);
   // Both surfaces open on the tree — that is what you came for. The narrow
@@ -85,7 +97,7 @@ export function Workspace({
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   // A search hit to reveal: the file it is in, the line, and a nonce so opening
   // the same hit twice scrolls to it again.
-  const [reveal, setReveal] = useState<{ path: string; line: number; nonce: number } | null>(
+  const [reveal, setReveal] = useState<{ path: string; line: number; column?: number; nonce: number } | null>(
     null,
   );
 
@@ -294,8 +306,29 @@ export function Workspace({
     [onOpenPath, tabs],
   );
 
+  useEffect(() => {
+    if (saveSession !== undefined && reveal !== null && reveal.path !== tabs.activePath) setReveal(null);
+  }, [reveal, saveSession, tabs.activePath]);
+
+  const navigateToDefinition = (location: SourceLocation) => {
+    openFile(location.path);
+    tabs.setMode(location.path, "read");
+    revealNonce.current += 1;
+    setReveal({ ...location, nonce: revealNonce.current });
+  };
+  const goBack = () => {
+    const location = definitionHistory.at(-1);
+    if (!location) return;
+    setDefinitionHistory((current) => current.slice(0, -1));
+    navigateToDefinition(location);
+  };
+  useEffect(() => setDefinitionHistory([]), [scopeId, scopeKind]);
+
   const activeTab = tabs.activeTab;
   const resolved = tree.scope;
+  const { server: lsp, status: lspStatus } = useLanguageServer(
+    sameScope(resolved?.ref ?? null, scope) ? resolved ?? undefined : undefined,
+  );
 
   // Find searches the file's text, and reveals a hit by highlighting its line
   // in the source viewer — the rendered pane has no lines and its text is not
@@ -489,6 +522,9 @@ export function Workspace({
             <Icon name="PanelLeft" aria-hidden className="size-3.5" />
           </button>
 
+          {definitionHistory.length > 0 ? (
+            <ToolbarButton icon="ChevronLeft" label="Go back to previous code location" onClick={goBack} />
+          ) : null}
           <Breadcrumb
             root={resolved?.root ?? null}
             path={activeTab?.path ?? null}
@@ -497,6 +533,11 @@ export function Workspace({
           />
 
           <div className="ml-auto flex shrink-0 items-center gap-1">
+            {activeTab?.mode === "read" && lspStatus !== null && lspStatus !== "connected" ? (
+              <span role="status" className="px-1 text-[11px] text-muted-foreground">
+                {lspStatus === "connecting" ? "Connecting to LSP…" : "LSP offline"}
+              </span>
+            ) : null}
             {activeTab?.file?.kind === "text" ? (
               <>
                 <span className="hidden px-2 text-[11px] text-muted-foreground md:inline">
@@ -570,6 +611,19 @@ export function Workspace({
         ) : (
           <FileView
             tab={activeTab}
+            position={position}
+            onPosition={recordPosition}
+            lsp={lsp}
+            onDefinition={(from, to) => {
+              const target = tabs.tabs.find(({ path }) => sameSourcePath(resolved?.root ?? "", path, to.path));
+              const path = target?.path ?? to.path;
+              if (path !== from.path && target !== undefined && isDirty(target)) {
+                toast.warning(`Save ${path} before jumping to its definition.`);
+                return;
+              }
+              setDefinitionHistory((current) => [...current.slice(-49), from]);
+              navigateToDefinition({ ...to, path });
+            }}
             onChangeDraft={tabs.setDraft}
             onSave={tabs.save}
             onReload={() => tabs.reload()}
@@ -577,7 +631,7 @@ export function Workspace({
             onRetry={tabs.retry}
             revealLine={
               reveal !== null && reveal.path === activeTab.path
-                ? { line: reveal.line, nonce: reveal.nonce }
+                ? reveal
                 : null
             }
             findRequest={findRequest}

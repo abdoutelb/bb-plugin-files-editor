@@ -3,6 +3,7 @@ import { useRpc } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../server.js";
 import type { ScopeRef } from "@/lib/route";
 import { sameScope } from "@/lib/route";
+import { MAX_TABS, type EditorSession } from "@/lib/editor-session";
 import { allowedMode, isMarkdownPath, type FileViewMode } from "@/lib/markdown";
 
 export type FileContent =
@@ -91,12 +92,24 @@ export interface FileTabsApi {
   reset(): void;
 }
 
-const MAX_TABS = 12;
+function newTab(path: string, mode: FileViewMode = isMarkdownPath(path) ? "preview" : "read"): FileTab {
+  return {
+    path,
+    file: null,
+    error: null,
+    draft: null,
+    sha256: null,
+    mode,
+    save: { kind: "clean" },
+  };
+}
 
-export function useFileTabs(scope: ScopeRef | null): FileTabsApi {
+export function useFileTabs(scope: ScopeRef | null, initial?: EditorSession): FileTabsApi {
   const rpc = useRpc<typeof rpcContract>();
-  const [tabs, setTabs] = useState<FileTab[]>([]);
-  const [activePath, setActivePath] = useState<string | null>(null);
+  const [tabs, setTabs] = useState<FileTab[]>(
+    () => initial?.tabs.map(({ path, mode }) => newTab(path, mode)) ?? [],
+  );
+  const [activePath, setActivePath] = useState<string | null>(initial?.activePath ?? null);
 
   // Every callback below reads through these rather than through the values it
   // closed over. A `sonner` toast action can be clicked several renders after
@@ -182,6 +195,10 @@ export function useFileTabs(scope: ScopeRef | null): FileTabsApi {
     [patch, rpc],
   );
 
+  useEffect(() => {
+    for (const tab of initial?.tabs ?? []) load(tab.path);
+  }, [initial, load]);
+
   const open = useCallback(
     (path: string) => {
       setActivePath(path);
@@ -190,18 +207,7 @@ export function useFileTabs(scope: ScopeRef | null): FileTabsApi {
       // by the time this function continues and the read would never fire.
       if (tabsRef.current.some((tab) => tab.path === path)) return;
 
-      const tab: FileTab = {
-        path,
-        file: null,
-        error: null,
-        draft: null,
-        sha256: null,
-        // The read has not been issued yet, so the path is all there is to go
-        // on: markdown is worth reading rendered, everything else is source.
-        // Whether the file is small enough to render is settled in `load`.
-        mode: isMarkdownPath(path) ? "preview" : "read",
-        save: { kind: "clean" },
-      };
+      const tab = newTab(path);
       setTabs((current) => {
         if (current.some((existing) => existing.path === path)) return current;
         const next = [...current, tab];
