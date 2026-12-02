@@ -8,6 +8,7 @@ import {
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { editorSessionSchema, EMPTY_SESSION } from "./lib/editor-session.js";
+import { registerLanguageServerRelay } from "./lib/lsp-relay.js";
 import type { FlatEntry } from "./lib/tree.js";
 import { rankEntries } from "./lib/tree.js";
 import { resolveWithinRoot } from "./lib/paths.js";
@@ -189,6 +190,8 @@ export default function plugin(bb: BbPluginApi) {
       default: DEFAULT_EXCLUDED_DIRECTORIES,
     },
   });
+
+  registerLanguageServerRelay(bb, async () => (await settings.get()).lspEndpoint);
 
   async function excludedNames(): Promise<Set<string>> {
     const { excludedDirectories } = await settings.get();

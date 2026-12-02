@@ -3,6 +3,7 @@ import { useSettings } from "@get-bb/plugin-sdk/app";
 import { LSPClient } from "@codemirror/lsp-client";
 import DOMPurify from "dompurify";
 import { fileUri } from "@/lib/lsp-navigation";
+import { browserLanguageServerUrl, languageServerUrl } from "@/lib/lsp-endpoint";
 
 export interface LanguageServer {
   client: LSPClient;
@@ -23,13 +24,10 @@ export function useLanguageServer(root: string | undefined): LanguageServer | nu
       .map((suffix) => suffix.trim().toLowerCase().replace(/^\./, ""))
       .filter(Boolean);
     if (!rootUri || extensions.length === 0) return null;
-    try {
-      const url = new URL(lspEndpoint);
-      if (!["ws:", "wss:"].includes(url.protocol) || url.username || url.password) return null;
-      return { endpoint: url.href, root, rootUri, languageId: lspLanguageId.trim(), extensions };
-    } catch {
-      return null;
-    }
+    const url = languageServerUrl(lspEndpoint);
+    if (!url) return null;
+    const endpoint = browserLanguageServerUrl(url, window.location.origin);
+    return { endpoint, root, rootUri, languageId: lspLanguageId.trim(), extensions };
   }, [root, lspEndpoint, lspWorkspaceRoot, lspLanguageId, lspExtensions]);
 
   const [connection, setConnection] = useState<{
