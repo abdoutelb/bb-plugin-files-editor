@@ -14,6 +14,7 @@ import "@/components/ui/icon-extended";
 import { formatRoute, parseRoute, sameScope, type ScopeRef } from "@/lib/route";
 import type { rpcContract } from "./server.js";
 import { Workspace } from "./components/Workspace";
+import { useThreadEditorSession } from "./hooks/use-editor-session";
 
 const PANEL_PATH = "files";
 const FILES_TAB = {
@@ -116,18 +117,42 @@ function FilesPage({ subPath }: PluginNavPanelProps) {
  * files the agent in this conversation is actually editing.
  */
 function ThreadFilesPanel({ threadId }: ExperimentalThreadTabProps) {
-  const [filePath, setFilePath] = useState<string | null>(null);
+  return <ThreadWorkspace key={threadId} threadId={threadId} />;
+}
+
+function ThreadWorkspace({ threadId }: { threadId: string }) {
+  const { initial, retry, save } = useThreadEditorSession(threadId);
   const scope = useMemo<ScopeRef>(
     () => ({ kind: "thread", id: threadId }),
     [threadId],
   );
 
+  if (initial === undefined) {
+    return (
+      <div role="status" className="p-3 text-sm text-muted-foreground">
+        Restoring Project Files…
+      </div>
+    );
+  }
+
+  if (initial === null) {
+    return (
+      <div className="space-y-2 p-3 text-sm">
+        <p role="alert">Could not restore Project Files.</p>
+        <button type="button" onClick={retry} className="cursor-pointer underline">
+          Try again
+        </button>
+      </div>
+    );
+  }
+
   return (
     <Workspace
       scope={scope}
-      filePath={filePath}
-      onOpenPath={setFilePath}
+      filePath={null}
       variant="panel"
+      initialSession={initial}
+      saveSession={save}
     />
   );
 }
