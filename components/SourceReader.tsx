@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useComposer } from "@get-bb/plugin-sdk/app";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
@@ -91,6 +91,7 @@ export function SourceReader(props: SourceReaderProps) {
   current.current = props;
   const definitionRequest = useRef(0);
   const appliedReveal = useRef<number | undefined>(undefined);
+  const [grammar] = useState(() => new Compartment());
   const [languageServer] = useState(() => new Compartment());
   const [selection, setSelection] = useState<{ from: number; to: number } | null>(null);
   const composer = useComposer();
@@ -149,7 +150,7 @@ export function SourceReader(props: SourceReaderProps) {
             "aria-multiline": "true",
             "aria-label": "Source of " + path,
           }),
-          sourceLanguage(path),
+          grammar.of([]),
           languageServer.of([]),
           keymap.of([
             { key: "F12", run: (view) => requestDefinition(view, view.state.selection.main.head) },
@@ -186,7 +187,19 @@ export function SourceReader(props: SourceReaderProps) {
       editor.current = null;
       view.destroy();
     };
-  }, [path, languageServer]);
+  }, [path, grammar, languageServer]);
+
+  useEffect(() => {
+    const view = editor.current;
+    if (!view) return;
+    let disposed = false;
+    void sourceLanguage(path).then((language) => {
+      if (!disposed && language) view.dispatch({ effects: grammar.reconfigure(language) });
+    }).catch(() => {
+      // The source remains readable if a grammar fails to load.
+    });
+    return () => { disposed = true; };
+  }, [path, grammar]);
 
   useLayoutEffect(() => {
     const view = editor.current;

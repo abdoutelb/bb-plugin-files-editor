@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { createElement, StrictMode } from "react";
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { language } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SourceReader } from "../components/SourceReader";
@@ -18,7 +19,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("keeps Markdown read-only and accepts server content updates", () => {
+it("keeps Markdown read-only and accepts server content updates", async () => {
   const props = {
     path: "notes.md",
     absolutePath: "/work/notes.md",
@@ -29,6 +30,7 @@ it("keeps Markdown read-only and accepts server content updates", () => {
   };
   const { container, rerender } = render(createElement(SourceReader, props));
   const view = EditorView.findFromDOM(container.querySelector(".cm-editor")!)!;
+  await waitFor(() => expect(view.state.facet(language)?.name).toBe("markdown"));
   act(() => view.dispatch({ selection: { anchor: view.state.doc.length } }));
   fireEvent.keyDown(view.contentDOM, { key: "Enter" });
   fireEvent.keyDown(view.contentDOM, { key: "Backspace" });

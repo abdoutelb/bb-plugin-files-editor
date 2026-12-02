@@ -38,7 +38,7 @@ no real repository or thread titles appear in them.*
   its checkout or one of its worktrees by branch name. Picking a project lands
   on its checkout.
 - **Click a file and it opens in full** — its own tab, the complete contents,
-  syntax-highlighted by CodeMirror for supported languages. A
+  syntax-highlighted using CodeMirror’s language catalog. A
   markdown file opens rendered instead, the way BB renders a chat message.
 - **Edit and save.** A Read / Edit toggle switches the pane to an editor — with
   a third *Preview* segment on a markdown file; <kbd>⌘S</kbd> writes. Saves are
