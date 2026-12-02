@@ -11,6 +11,8 @@ import type { FlatEntry } from "@/lib/tree";
 import type { ScopeRef } from "@/lib/route";
 import { sameScope } from "@/lib/route";
 import { isMarkdownPath } from "@/lib/markdown";
+import type { EditorSession } from "@/lib/editor-session";
+import { useEditorSession } from "@/hooks/use-editor-session";
 import type { ResolvedScope, rpcContract } from "../server.js";
 import { Explorer } from "./Explorer";
 import { EditorTabs } from "./EditorTabs";
@@ -50,26 +52,33 @@ const DEFAULT_EXPLORER_PX = 260;
 const WIDTH_STORAGE_KEY = "files-editor:explorer-width";
 const HIDDEN_STORAGE_KEY = "files-editor:include-hidden";
 
+const ignoreOpenPath = () => {};
+
 export interface WorkspaceProps {
   scope: ScopeRef | null;
   filePath: string | null;
   /** Called when the open file changes, so a routed surface can mirror it. */
-  onOpenPath: (path: string | null) => void;
+  onOpenPath?: (path: string | null) => void;
   /** Omit to pin the surface to one workspace (the thread panel does). */
   onChangeScope?: (scope: ScopeRef) => void;
   variant: "page" | "panel";
+  initialSession?: EditorSession;
+  saveSession?: (session: EditorSession) => void;
 }
 
 export function Workspace({
   scope,
   filePath,
-  onOpenPath,
+  onOpenPath = ignoreOpenPath,
   onChangeScope,
   variant,
+  initialSession,
+  saveSession,
 }: WorkspaceProps) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
-  const tabs = useFileTabs(scope);
+  const tabs = useFileTabs(scope, initialSession);
+  const { position, recordPosition } = useEditorSession(initialSession, saveSession, tabs);
 
   const [tree, setTree] = useState<TreeState>(EMPTY_TREE);
   const [includeHidden, setIncludeHidden] = useState(readStoredHidden);
@@ -293,6 +302,10 @@ export function Workspace({
     },
     [onOpenPath, tabs],
   );
+
+  useEffect(() => {
+    if (saveSession !== undefined && reveal !== null && reveal.path !== tabs.activePath) setReveal(null);
+  }, [reveal, saveSession, tabs.activePath]);
 
   const activeTab = tabs.activeTab;
   const resolved = tree.scope;
@@ -570,6 +583,8 @@ export function Workspace({
         ) : (
           <FileView
             tab={activeTab}
+            position={position}
+            onPosition={recordPosition}
             onChangeDraft={tabs.setDraft}
             onSave={tabs.save}
             onReload={() => tabs.reload()}
