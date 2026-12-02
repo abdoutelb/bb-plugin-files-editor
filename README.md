@@ -48,6 +48,19 @@ no real repository or thread titles appear in them.*
 - **Images render**, other binaries say so instead of dumping bytes.
 - **`bb files`** gives an agent the same listing from the CLI.
 
+## Language server
+
+Read uses CodeMirror for text files. To turn on type hover and **Cmd-click**
+(**F12** at the caret), configure the Files plugin with an LSP WebSocket URL,
+the absolute path of the workspace on its host, a language ID, and the
+comma-separated file extensions for that language. For example, an existing
+Python server can use language ID `python` and extensions `py, pyi`.
+
+The endpoint must be reachable by the BB browser and exchange one JSON-RPC
+message per WebSocket text frame. For a stdio server, run a WebSocket bridge
+on the workspace host. A definition in the configured workspace opens in a
+Files tab. Use the back arrow in the Files toolbar to return to the jump site.
+
 ## Search in files
 
 Type in the field at the top of the tree — or press <kbd>⌘⇧F</kbd> — and the tree

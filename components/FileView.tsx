@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Markdown,
-  experimental_SourceCode as SourceCode,
-} from "@get-bb/plugin-sdk/app";
+import { Markdown } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { formatBytes, languageLabel } from "@/lib/file-kind";
 import { findMatches, matchIndexAt, stepMatch } from "@/lib/find";
 import { FindBar } from "./FindBar";
+import { SourceReader } from "./SourceReader";
+import type { LanguageServer } from "@/hooks/use-language-server";
+import type { SourceLocation } from "@/lib/lsp-navigation";
 import { previewPosition, restorePreview, type ReadingPosition } from "@/lib/editor-session";
 import type { FileTab } from "./use-file-tabs";
 
@@ -15,6 +15,8 @@ export interface FileViewProps {
   tab: FileTab;
   position?: ReadingPosition;
   onPosition?: (path: string, position: ReadingPosition) => void;
+  lsp: LanguageServer | null;
+  onDefinition: (from: SourceLocation, to: SourceLocation) => void;
   onChangeDraft: (path: string, draft: string) => void;
   onSave: () => void;
   onReload: () => void;
@@ -27,7 +29,7 @@ export interface FileViewProps {
   findRequest: number;
   onCloseFind: () => void;
   /** A search hit to bring into view in this file; `nonce` re-reveals the same line. */
-  revealLine: { line: number; nonce: number } | null;
+  revealLine: { line: number; column?: number; nonce: number } | null;
 }
 
 /** A range to select in the editor; `nonce` re-applies an unchanged range. */
@@ -41,6 +43,8 @@ export function FileView({
   tab,
   position,
   onPosition,
+  lsp,
+  onDefinition,
   onChangeDraft,
   onSave,
   onReload,
@@ -102,9 +106,12 @@ export function FileView({
   return (
     <TextFileView
       tab={tab}
+      absolutePath={file.absolutePath}
       content={tab.draft ?? file.content}
       position={position}
       onPosition={onPosition}
+      lsp={lsp}
+      onDefinition={onDefinition}
       onChangeDraft={onChangeDraft}
       onSave={onSave}
       onReload={onReload}
@@ -123,9 +130,12 @@ export function FileView({
  */
 function TextFileView({
   tab,
+  absolutePath,
   content,
   position,
   onPosition,
+  lsp,
+  onDefinition,
   onChangeDraft,
   onSave,
   onReload,
@@ -135,16 +145,19 @@ function TextFileView({
   revealLine,
 }: {
   tab: FileTab;
+  absolutePath: string;
   content: string;
   position?: ReadingPosition;
   onPosition?: FileViewProps["onPosition"];
+  lsp: LanguageServer | null;
+  onDefinition: FileViewProps["onDefinition"];
   onChangeDraft: (path: string, draft: string) => void;
   onSave: () => void;
   onReload: () => void;
   onOverwrite: () => void;
   findRequest: number;
   onCloseFind: () => void;
-  revealLine: { line: number; nonce: number } | null;
+  revealLine: { line: number; column?: number; nonce: number } | null;
 }) {
   const [query, setQuery] = useState("");
   const [caseSensitive, setCaseSensitive] = useState(false);
@@ -204,159 +217,50 @@ function TextFileView({
 
   const active = matches[index];
 
-  // SourceCode owns its scrollport, and it comes up scrolled to the END of the
-  // file — so a freshly opened file showed its last line and would not scroll
-  // down, because it was already there. Nor does it scroll to a highlighted
-  // range it is mounted with, so a search hit would open at the wrong place.
-  //
-  // So this places the view itself: at the top, or at the revealed line. One
-  // placement is not enough — the viewer settles after the content has been
-  // measured and highlighted, several frames out — so it holds the position
-  // while the content is still growing, and lets go the moment the reader
-  // touches it.
-  const viewRef = useRef<HTMLDivElement | null>(null);
-  const seenPathRef = useRef<string | null>(null);
-  const seenModeRef = useRef<FileTab["mode"] | null>(null);
-  const targetLine = revealLine?.line ?? null;
-  const lineCount = useMemo(() => {
-    let count = 1;
-    for (let index = 0; index < content.length; index += 1) {
-      if (content.charCodeAt(index) === 10) count += 1;
-    }
-    return count;
-  }, [content]);
+  const previewRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    // Recorded before the mode check, so a tab that spent its first renders in
-    // preview still counts as seen once it flips to read.
-    const isSameFile = seenPathRef.current === tab.path;
-    const previousMode = seenModeRef.current;
-    seenPathRef.current = tab.path;
-    seenModeRef.current = tab.mode;
-    if (tab.mode === "edit" || (tab.mode === "preview" && onPosition === undefined)) return;
-    // Flipping THIS file from preview to read with find open is what ⌘F on a
-    // preview tab produces. The viewer mounts fresh, scrolled to the end, so
-    // something has to place it — at the hit find is about to select (the one
-    // at the caret, which is where the index effect lands), not at the top.
-    // Only from preview, and only this file: another file's first render still
-    // carries the previous tab's query, and Edit to Read pins as it always has.
-    const findLine =
-      isSameFile && previousMode === "preview" && isFindOpen
-        ? matches[matchIndexAt(matches, caretRef.current)]?.line ?? null
-        : null;
-    const placeLine = targetLine ?? findLine;
-    const root = viewRef.current;
-    if (root === null) return;
+    const port = previewRef.current;
+    if (tab.mode !== "preview" || port === null || onPosition === undefined) return;
 
-    let frame = 0;
-    let detach: (() => void) | undefined;
-
-    const attach = () => {
-      const port = tab.mode === "preview"
-        ? root
-        : root.querySelector<HTMLElement>("[data-bb-source-code-viewport], .overflow-y-auto");
-      if (port === null) {
-        frame = requestAnimationFrame(attach);
-        return;
+    const headings = () => {
+      const viewportTop = port.getBoundingClientRect().top;
+      return Array.from(port.querySelectorAll("h1,h2,h3,h4,h5,h6"), (heading) => ({
+        text: heading.textContent ?? "",
+        top: heading.getBoundingClientRect().top - viewportTop + port.scrollTop,
+      }));
+    };
+    const place = () => {
+      if (position?.mode === "preview") port.scrollTop = restorePreview(position, headings());
+    };
+    const record = () => {
+      if (!placing && port.clientHeight > 0) {
+        onPosition(tab.path, previewPosition(Math.max(0, port.scrollTop), headings()));
       }
-
-      const sourceStyle = getComputedStyle(port);
-      const sourceLineHeight = () =>
-        parseFloat(sourceStyle.getPropertyValue("--diffs-line-height")) || Math.max(1, port.scrollHeight / lineCount);
-      const sourceInset = parseFloat(sourceStyle.getPropertyValue("--diffs-gap-block")) || 0;
-      const headings = () => {
-        const viewportTop = port.getBoundingClientRect().top;
-        return Array.from(port.querySelectorAll("h1,h2,h3,h4,h5,h6"), (heading) => ({
-          text: heading.textContent ?? "",
-          top: heading.getBoundingClientRect().top - viewportTop + port.scrollTop,
-        }));
-      };
-
-      let requestedFullFile = false;
-      const place = () => {
-        if (tab.mode === "preview") {
-          if (position?.mode === "preview") port.scrollTop = restorePreview(position, headings());
-          return;
-        }
-
-        const line = Math.min(lineCount, placeLine ?? (position?.mode === "read" ? position.line : 1));
-        const sourceTop = line === 1 ? 0 : sourceInset + (line - 1) * sourceLineHeight();
-        const top = Math.max(0, sourceTop - (placeLine === null ? 0 : port.clientHeight / 3));
-        // BB initially renders only the start of a large source file. Its
-        // source component has no expansion prop, so use its own control when
-        // the saved line is beyond the rendered text.
-        if (!requestedFullFile && line > 1) {
-          const expand = Array.from(port.querySelectorAll("button"))
-            .find((button) => button.textContent === "Load full file");
-          if (expand && top > port.scrollHeight - port.clientHeight) {
-            requestedFullFile = true;
-            expand.click();
-            // The host also restores its own pre-expansion offset. Place the
-            // saved line after that layout and its follow-up animation frame.
-            const afterExpansion = () => {
-              if (!placing) return;
-              if (expand.isConnected || port.scrollHeight <= top) {
-                frame = requestAnimationFrame(afterExpansion);
-                return;
-              }
-              frame = requestAnimationFrame(() => {
-                if (placing) place();
-              });
-            };
-            frame = requestAnimationFrame(afterExpansion);
-            return;
-          }
-        }
-
-        port.scrollTop = top;
-        if (placeLine !== null) record();
-      };
-
-      let placing = true;
-      const record = () => {
-        if (onPosition === undefined || port.clientHeight === 0) return;
-        const scrollTop = Math.max(0, port.scrollTop);
-        onPosition(tab.path, tab.mode === "preview"
-          ? previewPosition(scrollTop, headings())
-          : { mode: "read", line: Math.floor(Math.max(0, scrollTop - sourceInset) / sourceLineHeight()) + 1 });
-      };
-      const onScroll = () => {
-        if (!placing) record();
-      };
-      const observer = new ResizeObserver(place);
-      const release = () => {
-        if (!placing) return;
-        placing = false;
-        observer.disconnect();
-        window.clearTimeout(timer);
-        port.removeEventListener("wheel", release);
-        port.removeEventListener("pointerdown", release);
-        port.removeEventListener("keydown", release);
-      };
-      const timer = window.setTimeout(release, 1500);
-
-      place();
-      if (port.firstElementChild !== null) observer.observe(port.firstElementChild);
-      port.addEventListener("wheel", release, { passive: true });
-      port.addEventListener("pointerdown", release);
-      port.addEventListener("keydown", release);
-      if (onPosition !== undefined) port.addEventListener("scroll", onScroll, { passive: true });
-      detach = () => {
-        port.removeEventListener("scroll", onScroll);
-        release();
-      };
     };
-
-    attach();
+    let placing = true;
+    const observer = new ResizeObserver(place);
+    const release = () => {
+      placing = false;
+      observer.disconnect();
+      window.clearTimeout(timer);
+    };
+    const timer = window.setTimeout(release, 1500);
+    place();
+    if (port.firstElementChild !== null) observer.observe(port.firstElementChild);
+    port.addEventListener("wheel", release, { passive: true, once: true });
+    port.addEventListener("pointerdown", release, { once: true });
+    port.addEventListener("keydown", release, { once: true });
+    port.addEventListener("scroll", record, { passive: true });
     return () => {
-      cancelAnimationFrame(frame);
-      detach?.();
+      release();
+      port.removeEventListener("wheel", release);
+      port.removeEventListener("pointerdown", release);
+      port.removeEventListener("keydown", release);
+      port.removeEventListener("scroll", record);
     };
-    // `matches` is read but not depended on: typing in the find bar or stepping
-    // to the next hit must not re-run this and pin a file the reader is already
-    // moving around in. The reveal nonce IS depended on: opening the same search
-    // hit again re-places. Capturing a position must never rerun placement.
+    // Capturing the reading position must not re-run placement.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab.path, tab.mode, targetLine, revealLine?.nonce]);
+  }, [tab.path, tab.mode]);
 
   // In the editor there is no host viewer to scroll for us: put the caret at
   // the start of the revealed line, which the selection effect scrolls to.
@@ -387,13 +291,6 @@ function TextFileView({
     [content, tab.mode],
   );
 
-  // A find hit wins while the find bar is in use; otherwise the search hit.
-  const highlighted =
-    active !== undefined
-      ? { start: active.line, end: active.line }
-      : revealLine !== null
-        ? { start: revealLine.line, end: revealLine.line }
-        : null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -440,7 +337,7 @@ function TextFileView({
         // click first, and a screen reader can tell the panes apart.
         <div
           key={tab.path}
-          ref={viewRef}
+          ref={previewRef}
           tabIndex={0}
           role="region"
           aria-label={`Preview of ${tab.path}`}
@@ -451,24 +348,18 @@ function TextFileView({
           </div>
         </div>
       ) : (
-        // Deliberately NOT wrapped in a scroll container. SourceCode's own root
-        // is `flex-1 overflow-y-auto` — it means to be the scrollport. Wrapping
-        // it let it expand to full content height, so it never scrolled and its
-        // scroll-into-view had nothing to move, which is what broke the find
-        // reveal. Bounded by this column, it scrolls natively.
-        // A plain wrapper, deliberately with no overflow of its own: it exists
-        // to reach SourceCode's scrollport, not to become a second one.
-        <div ref={viewRef} className="flex min-h-0 flex-1 flex-col">
-        <SourceCode
-          content={content}
+        <SourceReader
+          key={tab.path}
           path={tab.path}
-          overflow="scroll"
-          // The host viewer owns scroll-into-view, so highlighting the line is
-          // also what reveals it.
-          highlightedLines={highlighted}
-          className="min-h-0 flex-1 text-[13px]"
+          absolutePath={absolutePath}
+          content={content}
+          savedLine={position?.mode === "read" ? position.line : undefined}
+          reveal={revealLine}
+          findLine={active?.line}
+          lsp={lsp}
+          onReadLine={onPosition && ((line) => onPosition(tab.path, { mode: "read", line }))}
+          onDefinition={onDefinition}
         />
-        </div>
       )}
     </div>
   );

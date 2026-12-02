@@ -178,6 +178,10 @@ export type WorkspaceOption = z.infer<typeof workspaceSchema>;
 
 export default function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
+    lspEndpoint: { type: "string", label: "LSP WebSocket URL", default: "" },
+    lspWorkspaceRoot: { type: "string", label: "LSP workspace root (absolute host path)", default: "" },
+    lspLanguageId: { type: "string", label: "LSP language ID", default: "" },
+    lspExtensions: { type: "string", label: "LSP file extensions (comma-separated)", default: "" },
     excludedDirectories: {
       type: "string",
       label: "Excluded directories (one name per line)",
