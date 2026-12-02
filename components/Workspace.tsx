@@ -14,7 +14,7 @@ import { isMarkdownPath } from "@/lib/markdown";
 import type { EditorSession } from "@/lib/editor-session";
 import { useEditorSession } from "@/hooks/use-editor-session";
 import { useLanguageServer } from "@/hooks/use-language-server";
-import type { SourceLocation } from "@/lib/lsp-navigation";
+import { sameSourcePath, type SourceLocation } from "@/lib/lsp-navigation";
 import type { ResolvedScope, rpcContract } from "../server.js";
 import { Explorer } from "./Explorer";
 import { EditorTabs } from "./EditorTabs";
@@ -615,13 +615,14 @@ export function Workspace({
             onPosition={recordPosition}
             lsp={lsp}
             onDefinition={(from, to) => {
-              const target = tabs.tabs.find(({ path }) => path === to.path);
-              if (to.path !== from.path && target !== undefined && isDirty(target)) {
-                toast.warning(`Save ${to.path} before jumping to its definition.`);
+              const target = tabs.tabs.find(({ path }) => sameSourcePath(resolved?.root ?? "", path, to.path));
+              const path = target?.path ?? to.path;
+              if (path !== from.path && target !== undefined && isDirty(target)) {
+                toast.warning(`Save ${path} before jumping to its definition.`);
                 return;
               }
               setDefinitionHistory((current) => [...current.slice(-49), from]);
-              navigateToDefinition(to);
+              navigateToDefinition({ ...to, path });
             }}
             onChangeDraft={tabs.setDraft}
             onSave={tabs.save}

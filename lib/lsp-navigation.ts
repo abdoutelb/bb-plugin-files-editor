@@ -17,6 +17,14 @@ type Definition = {
   targetSelectionRange: { start: LspPosition };
 };
 
+function isWindowsPath(path: string): boolean {
+  return /^[a-z]:[\\/]/i.test(path) || path.startsWith("\\\\");
+}
+
+export function sameSourcePath(root: string, first: string, second: string): boolean {
+  return isWindowsPath(root) ? first.toLowerCase() === second.toLowerCase() : first === second;
+}
+
 export function fileUri(path: string): string | null {
   const drive = /^[a-z]:[\\/]/i.test(path);
   const unc = path.startsWith("\\\\");

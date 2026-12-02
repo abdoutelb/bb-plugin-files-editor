@@ -2,8 +2,8 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useComposer } from "@get-bb/plugin-sdk/app";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
-import { Compartment, EditorState, StateEffect, StateField } from "@codemirror/state";
-import { Decoration, EditorView, keymap, lineNumbers, type DecorationSet } from "@codemirror/view";
+import { Annotation, Compartment, EditorState, StateEffect, StateField } from "@codemirror/state";
+import { Decoration, EditorView, drawSelection, keymap, lineNumbers, type Command, type DecorationSet } from "@codemirror/view";
 import { hoverTooltips, LSPPlugin } from "@codemirror/lsp-client";
 import { definitionLocation, fileUri, type DefinitionResponse, type SourceLocation } from "@/lib/lsp-navigation";
 import type { LanguageServer } from "@/hooks/use-language-server";
@@ -23,6 +23,7 @@ interface SourceReaderProps {
   onDefinition: (from: SourceLocation, to: SourceLocation) => void;
 }
 
+const reloadSource = Annotation.define<boolean>();
 const markLine = StateEffect.define<number>();
 const highlight = StateField.define<DecorationSet>({
   create: () => Decoration.none,
@@ -45,6 +46,7 @@ const theme = EditorView.theme({
   ".cm-scroller": { overflow: "auto", lineHeight: "1.5" },
   ".cm-content": { padding: "8px 0" },
   ".cm-gutters": { backgroundColor: "transparent", borderRight: "0", color: "inherit", opacity: "0.55" },
+  ".cm-cursor": { borderLeftColor: "currentColor" },
   ".cm-revealed-line": { backgroundColor: "color-mix(in srgb, currentColor 12%, transparent)" },
   ".cm-tooltip": { background: "var(--color-popover, Canvas)", color: "var(--color-popover-foreground, CanvasText)" },
   ".cm-lsp-hover-tooltip": { padding: "6px 8px", maxWidth: "min(36rem, 90vw)", overflowWrap: "anywhere" },
@@ -69,6 +71,18 @@ function firstVisibleLine(view: EditorView): number {
   ).from).number;
 }
 
+function moveReadingCursor(command: Command): Command {
+  return (view) => {
+    const caret = view.coordsAtPos(view.state.selection.main.head);
+    const viewport = view.scrollDOM.getBoundingClientRect();
+    if (!caret || caret.top < viewport.top || caret.bottom > viewport.bottom) {
+      const line = view.state.doc.line(firstVisibleLine(view));
+      view.dispatch({ selection: { anchor: line.from } });
+    }
+    return command(view);
+  };
+}
+
 export function SourceReader(props: SourceReaderProps) {
   const { path, absolutePath, content, savedLine, reveal, findLine, lsp } = props;
   const host = useRef<HTMLDivElement>(null);
@@ -83,6 +97,7 @@ export function SourceReader(props: SourceReaderProps) {
 
   useLayoutEffect(() => {
     if (!host.current) return;
+    appliedReveal.current = undefined;
 
     function requestDefinition(view: EditorView, offset: number): boolean {
       const plugin = LSPPlugin.get(view);
@@ -121,8 +136,11 @@ export function SourceReader(props: SourceReaderProps) {
           theme,
           highlight,
           lineNumbers(),
+          drawSelection(),
           syntaxHighlighting(sourceColors),
           EditorState.readOnly.of(true),
+          // Reading must remain immutable even if a grammar supplies commands.
+          EditorState.changeFilter.of((transaction) => transaction.annotation(reloadSource) === true),
           EditorView.editable.of(false),
           EditorView.contentAttributes.of({
             tabindex: "0",
@@ -135,10 +153,10 @@ export function SourceReader(props: SourceReaderProps) {
           languageServer.of([]),
           keymap.of([
             { key: "F12", run: (view) => requestDefinition(view, view.state.selection.main.head) },
-            { key: "ArrowLeft", run: cursorCharLeft },
-            { key: "ArrowRight", run: cursorCharRight },
-            { key: "ArrowUp", run: cursorLineUp },
-            { key: "ArrowDown", run: cursorLineDown },
+            { key: "ArrowLeft", run: moveReadingCursor(cursorCharLeft) },
+            { key: "ArrowRight", run: moveReadingCursor(cursorCharRight) },
+            { key: "ArrowUp", run: moveReadingCursor(cursorLineUp) },
+            { key: "ArrowDown", run: moveReadingCursor(cursorLineDown) },
           ]),
           EditorView.domEventHandlers({
             click(event, view) {
@@ -185,7 +203,10 @@ export function SourceReader(props: SourceReaderProps) {
     const view = editor.current;
     if (!view || view.state.doc.toString() === content.replace(/\r\n?/g, "\n")) return;
     const line = firstVisibleLine(view);
-    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: content } });
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: content },
+      annotations: reloadSource.of(true),
+    });
     const offset = view.state.doc.line(Math.min(line, view.state.doc.lines)).from;
     view.dispatch({ effects: EditorView.scrollIntoView(offset, { y: "start", yMargin: 0 }) });
   }, [content]);

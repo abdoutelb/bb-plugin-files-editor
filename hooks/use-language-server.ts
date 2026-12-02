@@ -86,7 +86,7 @@ export function useLanguageServer(workspace: LanguageServerWorkspace | undefined
         rootUri: config.rootUri,
         timeout: 15000,
         sanitizeHTML: (html) => DOMPurify.sanitize(html, {
-          FORBID_TAGS: ["img", "style"],
+          FORBID_TAGS: ["img", "style", "form", "input", "button", "textarea", "select"],
           FORBID_ATTR: ["style"],
         }),
       });

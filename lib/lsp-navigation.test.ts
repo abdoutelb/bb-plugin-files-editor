@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { definitionLocation, fileUri } from "./lsp-navigation";
+import { definitionLocation, fileUri, sameSourcePath } from "./lsp-navigation";
 
 describe("language-server definition locations", () => {
   it("uses the path and coordinates from an LSP location", () => {
@@ -38,4 +38,9 @@ describe("language-server definition locations", () => {
       })).toBeNull();
     }
   });
+});
+
+it("recognizes an existing navigation target under Windows path casing", () => {
+  expect(sameSourcePath("C:\\Work", "Lib.py", "lib.py")).toBe(true);
+  expect(sameSourcePath("/work", "Lib.py", "lib.py")).toBe(false);
 });
