@@ -5,12 +5,18 @@ export function registerLanguageServerRelay(
   bb: BbPluginApi,
   readEndpoint: () => Promise<string>,
 ): void {
+  let connections = 0;
   bb.http.experimental_websocket(LSP_RELAY_ROUTE, () => {
+    let admitted = false;
     let upstream: WebSocket | undefined;
     let opening: ReturnType<typeof setTimeout> | undefined;
     const pending: string[] = [];
 
     const closeUpstream = () => {
+      if (admitted) {
+        admitted = false;
+        connections -= 1;
+      }
       clearTimeout(opening);
       pending.length = 0;
       upstream?.close();
@@ -19,11 +25,18 @@ export function registerLanguageServerRelay(
 
     return {
       async onOpen(socket) {
+        if (connections >= 16) {
+          socket.close(1013, "Too many language server connections");
+          return;
+        }
+        admitted = true;
+        connections += 1;
         try {
           const endpoint = languageServerUrl(await readEndpoint());
           if (socket.readyState !== WebSocket.OPEN) return;
-          if (!endpoint || !isLoopback(endpoint)) {
-            socket.close(1008, "No loopback language server is configured");
+          if (!endpoint || !isLoopback(endpoint) ||
+              endpoint.port === new URL(bb.server.loopbackBaseUrl).port) {
+            socket.close(1008, "Configure a loopback language server on a separate port");
             return;
           }
 
@@ -65,5 +78,5 @@ export function registerLanguageServerRelay(
       onClose: closeUpstream,
       onError: closeUpstream,
     };
-  });
+  }, { auth: "local" });
 }

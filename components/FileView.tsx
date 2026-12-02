@@ -105,6 +105,7 @@ export function FileView({
 
   return (
     <TextFileView
+      key={tab.path}
       tab={tab}
       absolutePath={file.absolutePath}
       content={tab.draft ?? file.content}
@@ -172,15 +173,6 @@ function TextFileView({
   // switches the tab to Read first, and the workspace ends the session when a
   // tab enters Preview.
   const isFindOpen = findRequest > 0;
-
-  // Each file gets its own find session. Without this, switching tabs would
-  // leave the previous file's query counting matches in the new one.
-  useEffect(() => {
-    setQuery("");
-    setIndex(-1);
-    setSelection(null);
-    caretRef.current = 0;
-  }, [tab.path]);
 
   const result = useMemo(
     () => (isFindOpen ? findMatches(content, query, caseSensitive) : null),
@@ -366,9 +358,7 @@ function TextFileView({
 }
 
 /**
- * A plain textarea with a matching gutter. BB's own source viewer owns
- * highlighting for reading; editing only needs a caret, a monospace grid, and
- * line numbers that stay glued to it while it scrolls.
+ * Text editing uses a caret, a monospace grid, and a synchronized gutter.
  */
 function CodeEditor({
   path,

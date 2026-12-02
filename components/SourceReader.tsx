@@ -1,7 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useComposer } from "@get-bb/plugin-sdk/app";
-import { HighlightStyle, LanguageDescription, syntaxHighlighting } from "@codemirror/language";
-import { languages } from "@codemirror/language-data";
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 import { Compartment, EditorState, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, keymap, lineNumbers, type DecorationSet } from "@codemirror/view";
@@ -9,6 +8,8 @@ import { hoverTooltips, LSPPlugin } from "@codemirror/lsp-client";
 import { definitionLocation, fileUri, type DefinitionResponse, type SourceLocation } from "@/lib/lsp-navigation";
 import type { LanguageServer } from "@/hooks/use-language-server";
 import { extensionOf } from "@/lib/file-kind";
+import { sourceLanguage } from "@/lib/source-language";
+import { cursorCharLeft, cursorCharRight, cursorLineDown, cursorLineUp } from "@codemirror/commands";
 
 interface SourceReaderProps {
   path: string;
@@ -74,14 +75,14 @@ export function SourceReader(props: SourceReaderProps) {
   const editor = useRef<EditorView | null>(null);
   const current = useRef(props);
   current.current = props;
-  const [language] = useState(() => new Compartment());
+  const definitionRequest = useRef(0);
+  const appliedReveal = useRef<number | undefined>(undefined);
   const [languageServer] = useState(() => new Compartment());
   const [selection, setSelection] = useState<{ from: number; to: number } | null>(null);
   const composer = useComposer();
 
   useLayoutEffect(() => {
     if (!host.current) return;
-    let latestRequest = 0;
 
     function requestDefinition(view: EditorView, offset: number): boolean {
       const plugin = LSPPlugin.get(view);
@@ -89,7 +90,7 @@ export function SourceReader(props: SourceReaderProps) {
       if (plugin === null || server === null || plugin.client !== server.client ||
           !plugin.client.serverCapabilities?.definitionProvider) return false;
 
-      const request = ++latestRequest;
+      const request = ++definitionRequest.current;
       const doc = view.state.doc;
       const position = plugin.toPosition(offset);
       plugin.client.sync();
@@ -97,7 +98,7 @@ export function SourceReader(props: SourceReaderProps) {
         textDocument: { uri: plugin.uri },
         position,
       }).then((response) => {
-        if (request !== latestRequest || editor.current !== view || view.state.doc !== doc ||
+        if (request !== definitionRequest.current || editor.current !== view || view.state.doc !== doc ||
             current.current.lsp !== server || response === null) return;
         for (const result of Array.isArray(response) ? response : [response]) {
           const target = definitionLocation(server.root, result);
@@ -130,12 +131,18 @@ export function SourceReader(props: SourceReaderProps) {
             "aria-multiline": "true",
             "aria-label": "Source of " + path,
           }),
-          language.of([]),
+          sourceLanguage(path),
           languageServer.of([]),
-          keymap.of([{ key: "F12", run: (view) => requestDefinition(view, view.state.selection.main.head) }]),
+          keymap.of([
+            { key: "F12", run: (view) => requestDefinition(view, view.state.selection.main.head) },
+            { key: "ArrowLeft", run: cursorCharLeft },
+            { key: "ArrowRight", run: cursorCharRight },
+            { key: "ArrowUp", run: cursorLineUp },
+            { key: "ArrowDown", run: cursorLineDown },
+          ]),
           EditorView.domEventHandlers({
             click(event, view) {
-              if (!event.metaKey || event.button !== 0 || event.shiftKey || event.altKey) return false;
+              if ((!event.metaKey && !event.ctrlKey) || event.button !== 0 || event.shiftKey || event.altKey) return false;
               const offset = view.posAtCoords({ x: event.clientX, y: event.clientY });
               return offset !== null && requestDefinition(view, offset);
             },
@@ -161,19 +168,7 @@ export function SourceReader(props: SourceReaderProps) {
       editor.current = null;
       view.destroy();
     };
-  }, [path, language, languageServer]);
-
-  useEffect(() => {
-    const view = editor.current;
-    if (!view) return;
-    const match = LanguageDescription.matchFilename(languages, path);
-    if (!match) return;
-    let cancelled = false;
-    void match.load().then((support) => {
-      if (!cancelled) view.dispatch({ effects: language.reconfigure(support) });
-    }).catch(() => { /* Plain text remains readable if a grammar fails to load. */ });
-    return () => { cancelled = true; };
-  }, [path, language]);
+  }, [path, languageServer]);
 
   useLayoutEffect(() => {
     const view = editor.current;
@@ -198,7 +193,10 @@ export function SourceReader(props: SourceReaderProps) {
   useLayoutEffect(() => {
     const view = editor.current;
     if (!view) return;
-    const line = findLine ?? reveal?.line;
+    definitionRequest.current += 1;
+    const newReveal = reveal !== null && reveal.nonce !== appliedReveal.current;
+    appliedReveal.current = reveal?.nonce;
+    const line = findLine ?? (newReveal ? reveal.line : undefined);
     if (line === undefined) {
       view.dispatch({ effects: markLine.of(-1) });
       return;
@@ -219,7 +217,7 @@ export function SourceReader(props: SourceReaderProps) {
     const first = doc.lineAt(selection.from);
     const last = doc.lineAt(selection.to - 1);
     const range = first.number === last.number ? first.number : first.number + "-" + last.number;
-    composer.insert(path + ":" + range + "\n" + doc.sliceString(first.from, last.to), { block: true });
+    composer.insert(path + ":" + range + "\n" + doc.sliceString(first.from, last.to), { at: "end", block: true });
     composer.focus();
   };
 

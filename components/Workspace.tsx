@@ -326,7 +326,9 @@ export function Workspace({
 
   const activeTab = tabs.activeTab;
   const resolved = tree.scope;
-  const lsp = useLanguageServer(sameScope(resolved?.ref ?? null, scope) ? resolved?.root : undefined);
+  const { server: lsp, status: lspStatus } = useLanguageServer(
+    sameScope(resolved?.ref ?? null, scope) ? resolved ?? undefined : undefined,
+  );
 
   // Find searches the file's text, and reveals a hit by highlighting its line
   // in the source viewer — the rendered pane has no lines and its text is not
@@ -531,6 +533,11 @@ export function Workspace({
           />
 
           <div className="ml-auto flex shrink-0 items-center gap-1">
+            {activeTab?.mode === "read" && lspStatus !== null && lspStatus !== "connected" ? (
+              <span role="status" className="px-1 text-[11px] text-muted-foreground">
+                {lspStatus === "connecting" ? "Connecting to LSP…" : "LSP offline"}
+              </span>
+            ) : null}
             {activeTab?.file?.kind === "text" ? (
               <>
                 <span className="hidden px-2 text-[11px] text-muted-foreground md:inline">
@@ -608,6 +615,11 @@ export function Workspace({
             onPosition={recordPosition}
             lsp={lsp}
             onDefinition={(from, to) => {
+              const target = tabs.tabs.find(({ path }) => path === to.path);
+              if (to.path !== from.path && target !== undefined && isDirty(target)) {
+                toast.warning(`Save ${to.path} before jumping to its definition.`);
+                return;
+              }
               setDefinitionHistory((current) => [...current.slice(-49), from]);
               navigateToDefinition(to);
             }}

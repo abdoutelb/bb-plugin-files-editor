@@ -181,6 +181,7 @@ export default function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
     lspEndpoint: { type: "string", label: "LSP WebSocket URL", default: "" },
     lspWorkspaceRoot: { type: "string", label: "LSP workspace root (absolute host path)", default: "" },
+    lspWorkspaceHostId: { type: "string", label: "LSP workspace host ID (required for non-loopback URLs)", default: "" },
     lspLanguageId: { type: "string", label: "LSP language ID", default: "" },
     lspExtensions: { type: "string", label: "LSP file extensions (comma-separated)", default: "" },
     excludedDirectories: {
