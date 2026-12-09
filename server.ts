@@ -8,6 +8,7 @@ import {
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { editorSessionSchema, EMPTY_SESSION } from "./lib/editor-session.js";
+import { registerLanguageServerRelay } from "./lib/lsp-relay.js";
 import type { FlatEntry } from "./lib/tree.js";
 import { rankEntries } from "./lib/tree.js";
 import { resolveWithinRoot } from "./lib/paths.js";
@@ -178,6 +179,11 @@ export type WorkspaceOption = z.infer<typeof workspaceSchema>;
 
 export default function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
+    lspEndpoint: { type: "string", label: "LSP WebSocket URL", default: "" },
+    lspWorkspaceRoot: { type: "string", label: "LSP workspace root (absolute host path)", default: "" },
+    lspWorkspaceHostId: { type: "string", label: "LSP workspace host ID (required for non-loopback URLs)", default: "" },
+    lspLanguageId: { type: "string", label: "LSP language ID", default: "" },
+    lspExtensions: { type: "string", label: "LSP file extensions (comma-separated)", default: "" },
     excludedDirectories: {
       type: "string",
       label: "Excluded directories (one name per line)",
@@ -185,6 +191,8 @@ export default function plugin(bb: BbPluginApi) {
       default: DEFAULT_EXCLUDED_DIRECTORIES,
     },
   });
+
+  registerLanguageServerRelay(bb, async () => (await settings.get()).lspEndpoint);
 
   async function excludedNames(): Promise<Set<string>> {
     const { excludedDirectories } = await settings.get();

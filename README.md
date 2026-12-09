@@ -38,7 +38,7 @@ no real repository or thread titles appear in them.*
   its checkout or one of its worktrees by branch name. Picking a project lands
   on its checkout.
 - **Click a file and it opens in full** — its own tab, the complete contents,
-  syntax-highlighted by BB's own source renderer, in your BB code theme. A
+  syntax-highlighted using CodeMirror’s language catalog. A
   markdown file opens rendered instead, the way BB renders a chat message.
 - **Edit and save.** A Read / Edit toggle switches the pane to an editor — with
   a third *Preview* segment on a markdown file; <kbd>⌘S</kbd> writes. Saves are
@@ -47,6 +47,27 @@ no real repository or thread titles appear in them.*
   clobbering the change.
 - **Images render**, other binaries say so instead of dumping bytes.
 - **`bb files`** gives an agent the same listing from the CLI.
+
+## Language server
+
+Read uses CodeMirror for text files. To turn on type hover and **Cmd/Ctrl-click**
+(**F12** at the caret), configure the Files plugin with an LSP WebSocket URL,
+the absolute path of the workspace on its host, a language ID, and the
+comma-separated file extensions for that language. For example, an existing
+Python server can use language ID `python` and extensions `py, pyi`.
+
+The endpoint must exchange one JSON-RPC message per WebSocket text frame.
+A loopback endpoint works for checkouts on the BB server machine. BB opens
+that connection and relays it through the plugin's same-origin WebSocket.
+For other endpoints, enter the checkout's BB host ID (shown in
+`bb machine list`). The browser connects directly and needs a trusted
+`wss://` endpoint when BB is served over HTTPS. Configure an endpoint you
+trust, since it receives the active file's source, including drafts.
+For a stdio server, run a WebSocket bridge alongside the language server.
+
+Definitions within the configured workspace open in Files tabs. Save a
+modified destination tab before jumping into it so the server and viewer
+use the same source positions. The back arrow returns to the jump site.
 
 ## Search in files
 
