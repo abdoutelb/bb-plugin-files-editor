@@ -8,10 +8,13 @@ import { cn } from "@/lib/utils";
 import { formatBytes, languageLabel } from "@/lib/file-kind";
 import { findMatches, matchIndexAt, stepMatch } from "@/lib/find";
 import { FindBar } from "./FindBar";
+import { previewPosition, restorePreview, type ReadingPosition } from "@/lib/editor-session";
 import type { FileTab } from "./use-file-tabs";
 
 export interface FileViewProps {
   tab: FileTab;
+  position?: ReadingPosition;
+  onPosition?: (path: string, position: ReadingPosition) => void;
   onChangeDraft: (path: string, draft: string) => void;
   onSave: () => void;
   onReload: () => void;
@@ -36,6 +39,8 @@ interface EditorSelection {
 
 export function FileView({
   tab,
+  position,
+  onPosition,
   onChangeDraft,
   onSave,
   onReload,
@@ -98,6 +103,8 @@ export function FileView({
     <TextFileView
       tab={tab}
       content={tab.draft ?? file.content}
+      position={position}
+      onPosition={onPosition}
       onChangeDraft={onChangeDraft}
       onSave={onSave}
       onReload={onReload}
@@ -117,6 +124,8 @@ export function FileView({
 function TextFileView({
   tab,
   content,
+  position,
+  onPosition,
   onChangeDraft,
   onSave,
   onReload,
@@ -127,6 +136,8 @@ function TextFileView({
 }: {
   tab: FileTab;
   content: string;
+  position?: ReadingPosition;
+  onPosition?: FileViewProps["onPosition"];
   onChangeDraft: (path: string, draft: string) => void;
   onSave: () => void;
   onReload: () => void;
@@ -221,10 +232,7 @@ function TextFileView({
     const previousMode = seenModeRef.current;
     seenPathRef.current = tab.path;
     seenModeRef.current = tab.mode;
-    // Only the read branch mounts the viewer this reaches for. In preview the
-    // query below would find nothing and reschedule itself every frame for as
-    // long as the tab stays open.
-    if (tab.mode !== "read") return;
+    if (tab.mode === "edit" || (tab.mode === "preview" && onPosition === undefined)) return;
     // Flipping THIS file from preview to read with find open is what ⌘F on a
     // preview tab produces. The viewer mounts fresh, scrolled to the end, so
     // something has to place it — at the hit find is about to select (the one
@@ -239,62 +247,114 @@ function TextFileView({
     const root = viewRef.current;
     if (root === null) return;
 
-    let cancelled = false;
-    let observer: ResizeObserver | null = null;
-    let timer = 0;
     let frame = 0;
+    let detach: (() => void) | undefined;
 
     const attach = () => {
-      if (cancelled) return;
-      const port = root.querySelector<HTMLElement>('[class*="overflow-y-auto"]');
+      const port = tab.mode === "preview"
+        ? root
+        : root.querySelector<HTMLElement>("[data-bb-source-code-viewport], .overflow-y-auto");
       if (port === null) {
         frame = requestAnimationFrame(attach);
         return;
       }
 
+      const sourceStyle = getComputedStyle(port);
+      const sourceLineHeight = () =>
+        parseFloat(sourceStyle.getPropertyValue("--diffs-line-height")) || Math.max(1, port.scrollHeight / lineCount);
+      const sourceInset = parseFloat(sourceStyle.getPropertyValue("--diffs-gap-block")) || 0;
+      const headings = () => {
+        const viewportTop = port.getBoundingClientRect().top;
+        return Array.from(port.querySelectorAll("h1,h2,h3,h4,h5,h6"), (heading) => ({
+          text: heading.textContent ?? "",
+          top: heading.getBoundingClientRect().top - viewportTop + port.scrollTop,
+        }));
+      };
+
+      let requestedFullFile = false;
       const place = () => {
-        if (placeLine === null) {
-          port.scrollTop = 0;
+        if (tab.mode === "preview") {
+          if (position?.mode === "preview") port.scrollTop = restorePreview(position, headings());
           return;
         }
-        // Lines never wrap here (overflow="scroll"), so every row is the same
-        // height and the content height divides evenly by the line count.
-        const lineHeight = port.scrollHeight / lineCount;
-        // A third of the way down, so the hit has context above it.
-        port.scrollTop = Math.max(0, (placeLine - 1) * lineHeight - port.clientHeight / 3);
-      };
-      place();
 
+        const line = Math.min(lineCount, placeLine ?? (position?.mode === "read" ? position.line : 1));
+        const sourceTop = line === 1 ? 0 : sourceInset + (line - 1) * sourceLineHeight();
+        const top = Math.max(0, sourceTop - (placeLine === null ? 0 : port.clientHeight / 3));
+        // BB initially renders only the start of a large source file. Its
+        // source component has no expansion prop, so use its own control when
+        // the saved line is beyond the rendered text.
+        if (!requestedFullFile && line > 1) {
+          const expand = Array.from(port.querySelectorAll("button"))
+            .find((button) => button.textContent === "Load full file");
+          if (expand && top > port.scrollHeight - port.clientHeight) {
+            requestedFullFile = true;
+            expand.click();
+            // The host also restores its own pre-expansion offset. Place the
+            // saved line after that layout and its follow-up animation frame.
+            const afterExpansion = () => {
+              if (!placing) return;
+              if (expand.isConnected || port.scrollHeight <= top) {
+                frame = requestAnimationFrame(afterExpansion);
+                return;
+              }
+              frame = requestAnimationFrame(() => {
+                if (placing) place();
+              });
+            };
+            frame = requestAnimationFrame(afterExpansion);
+            return;
+          }
+        }
+
+        port.scrollTop = top;
+        if (placeLine !== null) record();
+      };
+
+      let placing = true;
+      const record = () => {
+        if (onPosition === undefined || port.clientHeight === 0) return;
+        const scrollTop = Math.max(0, port.scrollTop);
+        onPosition(tab.path, tab.mode === "preview"
+          ? previewPosition(scrollTop, headings())
+          : { mode: "read", line: Math.floor(Math.max(0, scrollTop - sourceInset) / sourceLineHeight()) + 1 });
+      };
+      const onScroll = () => {
+        if (!placing) record();
+      };
+      const observer = new ResizeObserver(place);
       const release = () => {
-        observer?.disconnect();
-        observer = null;
+        if (!placing) return;
+        placing = false;
+        observer.disconnect();
         window.clearTimeout(timer);
         port.removeEventListener("wheel", release);
         port.removeEventListener("pointerdown", release);
         port.removeEventListener("keydown", release);
       };
+      const timer = window.setTimeout(release, 1500);
+
+      place();
+      if (port.firstElementChild !== null) observer.observe(port.firstElementChild);
       port.addEventListener("wheel", release, { passive: true });
       port.addEventListener("pointerdown", release);
       port.addEventListener("keydown", release);
-
-      observer = new ResizeObserver(place);
-      const inner = port.firstElementChild;
-      if (inner !== null) observer.observe(inner);
-      // A backstop, in case the content never resizes and nothing is touched.
-      timer = window.setTimeout(release, 1500);
+      if (onPosition !== undefined) port.addEventListener("scroll", onScroll, { passive: true });
+      detach = () => {
+        port.removeEventListener("scroll", onScroll);
+        release();
+      };
     };
 
     attach();
     return () => {
-      cancelled = true;
       cancelAnimationFrame(frame);
-      window.clearTimeout(timer);
-      observer?.disconnect();
+      detach?.();
     };
     // `matches` is read but not depended on: typing in the find bar or stepping
     // to the next hit must not re-run this and pin a file the reader is already
     // moving around in. The reveal nonce IS depended on: opening the same search
-    // hit again re-places.
+    // hit again re-places. Capturing a position must never rerun placement.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.path, tab.mode, targetLine, revealLine?.nonce]);
 
@@ -380,6 +440,7 @@ function TextFileView({
         // click first, and a screen reader can tell the panes apart.
         <div
           key={tab.path}
+          ref={viewRef}
           tabIndex={0}
           role="region"
           aria-label={`Preview of ${tab.path}`}
